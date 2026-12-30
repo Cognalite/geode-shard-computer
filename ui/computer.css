@@ -1,0 +1,70 @@
+/* Scoped styles for Computer Use Shard Settings. */
+.cu-settings {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.cu-settings .cu-settings-loading {
+  display: grid;
+  place-items: center;
+  min-height: 140px;
+}
+
+.cu-settings .cu-helper-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cu-settings .cu-helper-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cu-settings .cu-helper-path,
+.cu-settings code {
+  font-family: var(--code-font);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cu-settings .setting-row-description {
+  overflow-wrap: anywhere;
+}
+
+.cu-settings .cu-helper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cu-settings .ui-select {
+  min-width: 180px;
+  max-width: 100%;
+}
+
+@container (max-width: 560px) {
+  .cu-settings .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .cu-settings .setting-row-control {
+    justify-self: start;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .cu-settings .ui-select {
+    width: 100%;
+    min-width: 0;
+  }
+}
