@@ -393,6 +393,21 @@ describe('Observation, guarded batching, adaptive settle & soft-stop latch', () 
     expect(obs.text).toContain('e1 [textbox] "Text Editor"');
     expect(obs.text).toContain('e2 [button] "Save"');
     expect(obs.text).toContain('coords=0..1000');
+    expect(obs.text).toContain('Geode window visible at @(');
+
+    // When Geode is foreground, snapshot must explicitly report Geode as foreground instead of
+    // falsely labeling the background window as Active window AX.
+    helper.foregroundHwnd = 2002;
+    const fgGeodeObs = await runObserve({
+      helper,
+      store,
+      settings: DEFAULT_COMPUTER_SETTINGS,
+      args: { scope: 'monitor' },
+    });
+    expect(fgGeodeObs.text).toContain('Foreground window: Geode');
+    expect(fgGeodeObs.text).toContain('Top background window AX (Geode is foreground)');
+    helper.foregroundHwnd = 1001;
+    await runObserve({ helper, store, settings: DEFAULT_COMPUTER_SETTINGS, args: { scope: 'monitor' } });
 
     // Execute an action where visual frameHash stays identical -> image omitted with visual=unchanged!
     const act1 = await runActBatch({
@@ -535,6 +550,17 @@ describe('Observation, guarded batching, adaptive settle & soft-stop latch', () 
     expect(guarded.completedSteps).toBe(1);
     expect(guarded.stoppedAt).toBe(1);
 
+    // 8. focus_window returns focus_failed when helper reports active=false
+    const origFocus = helper.focusWindow.bind(helper);
+    helper.focusWindow = async params => ({ ...(await origFocus(params)), active: false });
+    const focusFail = await runActBatch({
+      helper, store, control, settings: DEFAULT_COMPUTER_SETTINGS, chatId: 'c1',
+      args: { op: 'focus_window', windowId: 'w1' },
+    });
+    helper.focusWindow = origFocus;
+    expect(focusFail.error).toBe(true);
+    expect(focusFail.errorCode).toBe('focus_failed');
+
     await control.shutdown();
   });
 
@@ -669,6 +695,40 @@ describe('SHA-256 helper binary verification', () => {
       const tampered = await goodResolver.inspect();
       expect(tampered.ready).toBe(false);
       expect(tampered.detail).toContain('SHA-256 verification');
+
+      // 4. Bundled verified binary in shardRoot/bin/ is immediately ready with zero network fetch
+      // and stages into storage/bin/ on ensure() so the shard folder isn't locked on Windows!
+      const bundledStorage = join(tmp, 'bundled-storage');
+      const bundledShard = join(tmp, 'bundled-shard');
+      await mkdir(join(bundledShard, 'bin'), { recursive: true });
+      await Bun.write(join(bundledShard, 'bin', 'geode-computer-host-win32-x64.exe'), goodBytes);
+      let fetchCalled = false;
+      const bundledResolver = new HelperBinaryResolver({
+        storagePath: bundledStorage,
+        shardRoot: bundledShard,
+        env: {},
+        manifest: {
+          version: '1.0.0',
+          releaseTag: 'v1.0.0',
+          assetName: 'geode-computer-host-win32-x64.exe',
+          downloadUrl: 'https://example.test/should-not-be-called.exe',
+          sha256: goodSha,
+        },
+        fetchFn: (async () => {
+          fetchCalled = true;
+          return new Response('nope', { status: 500 });
+        }) as unknown as typeof fetch,
+      });
+      const bundledInspect = await bundledResolver.inspect();
+      expect(bundledInspect.ready).toBe(true);
+      expect(bundledInspect.source).toBe('bundled_verified');
+      expect(bundledInspect.sha256Verified).toBe(true);
+
+      const bundledEnsured = await bundledResolver.ensure();
+      expect(fetchCalled).toBe(false);
+      expect(bundledEnsured.source).toBe('bundled_verified');
+      expect(bundledEnsured.path).toBe(bundledResolver.cachedReleaseBinary);
+      expect(await verifyFileSha256(bundledEnsured.path, goodSha)).toBe(true);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

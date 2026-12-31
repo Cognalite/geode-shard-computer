@@ -161,7 +161,7 @@ export default function ComputerSettings({ active = true }: { active?: boolean }
             </Button>
           }
         >
-          Press your stop hotkey or click Stop in the top-center pill at any time to halt desktop actions immediately.
+          Press your stop hotkey or click Stop in the bottom-center pill at any time to halt desktop actions immediately.
         </Notice>
       )}
 

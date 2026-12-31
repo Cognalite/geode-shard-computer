@@ -428,12 +428,31 @@ fn main() {
     let _ = worker.join();
 }
 
+fn with_overlay_passthrough<F, R>(overlay: &Arc<Mutex<OverlayController>>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    struct Reset<'a>(&'a Arc<Mutex<OverlayController>>);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            if let Ok(ov) = self.0.lock() {
+                ov.set_passthrough(false);
+            }
+        }
+    }
+    if let Ok(ov) = overlay.lock() {
+        ov.set_passthrough(true);
+    }
+    let _guard = Reset(overlay);
+    f()
+}
+
 fn handle_worker_request(
     req: &RpcRequest,
     capture: &mut CaptureEngine,
     uia: &UiaEngine,
     stop: &AtomicBool,
-    _overlay: &Arc<Mutex<OverlayController>>,
+    overlay: &Arc<Mutex<OverlayController>>,
     _hotkey: &Arc<Mutex<StopHotkey>>,
     dpi_aware: bool,
 ) -> RpcResponse {
@@ -562,14 +581,16 @@ fn handle_worker_request(
                     );
                 }
             };
-            let res = check_point(
-                p.x,
-                p.y,
-                p.expected_hwnd,
-                p.allowed_rect,
-                &p.geode_pids,
-                &p.geode_hwnds,
-            );
+            let res = with_overlay_passthrough(overlay, || {
+                check_point(
+                    p.x,
+                    p.y,
+                    p.expected_hwnd,
+                    p.allowed_rect,
+                    &p.geode_pids,
+                    &p.geode_hwnds,
+                )
+            });
             RpcResponse::ok(req.id.clone(), serde_json::to_value(res).unwrap())
         }
         "input_action" => {
@@ -589,35 +610,44 @@ fn handle_worker_request(
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "click requires x and y.", None);
                     };
-                    input::click_mouse(x, y, MouseButton::Left, false, &p.modifiers, stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::click_mouse(x, y, MouseButton::Left, false, &p.modifiers, stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "dblclick" => {
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "dblclick requires x and y.", None);
                     };
-                    input::click_mouse(x, y, MouseButton::Left, true, &p.modifiers, stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::click_mouse(x, y, MouseButton::Left, true, &p.modifiers, stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "right_click" => {
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "right_click requires x and y.", None);
                     };
-                    input::click_mouse(x, y, MouseButton::Right, false, &p.modifiers, stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::click_mouse(x, y, MouseButton::Right, false, &p.modifiers, stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "middle_click" => {
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "middle_click requires x and y.", None);
                     };
-                    input::click_mouse(x, y, MouseButton::Middle, false, &p.modifiers, stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::click_mouse(x, y, MouseButton::Middle, false, &p.modifiers, stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "move" => {
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "move requires x and y.", None);
                     };
-                    input::move_mouse(x, y, stop).map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || input::move_mouse(x, y, stop))
+                        .map(|()| json!({ "ok": true }))
                 }
                 "drag" => {
                     let (Some(x1), Some(y1), Some(x2), Some(y2)) = (p.x, p.y, p.x2, p.y2) else {
@@ -628,15 +658,19 @@ fn handle_worker_request(
                         Some("middle") => MouseButton::Middle,
                         _ => MouseButton::Left,
                     };
-                    input::drag_mouse(x1, y1, x2, y2, btn, p.steps.unwrap_or(10), stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::drag_mouse(x1, y1, x2, y2, btn, p.steps.unwrap_or(10), stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "scroll" => {
                     let (Some(x), Some(y)) = (p.x, p.y) else {
                         return RpcResponse::err(req.id.clone(), "invalid_params", "scroll requires x and y.", None);
                     };
-                    input::scroll_mouse(x, y, p.dx.unwrap_or(0), p.dy.unwrap_or(0), stop)
-                        .map(|()| json!({ "ok": true }))
+                    with_overlay_passthrough(overlay, || {
+                        input::scroll_mouse(x, y, p.dx.unwrap_or(0), p.dy.unwrap_or(0), stop)
+                    })
+                    .map(|()| json!({ "ok": true }))
                 }
                 "type" => {
                     let text = p.text.as_deref().unwrap_or("");
@@ -749,11 +783,12 @@ mod integration_tests {
         // 1. Show WDA_EXCLUDEFROMCAPTURE border + floating pill overlay and verify Win32
         // display affinity is enforced on BOTH border and pill windows!
         let mut engine = CaptureEngine::new();
+        let pill_band_height = 64.min(primary.work_area.height);
         let pill_band = Rect {
             x: primary.rect.x + (primary.rect.width - 420) / 2,
-            y: primary.rect.y,
+            y: (primary.work_area.bottom() - pill_band_height).max(primary.rect.y),
             width: 420.min(primary.rect.width),
-            height: 64.min(primary.rect.height),
+            height: pill_band_height,
         };
         let band_before = if !locked {
             let before = engine
@@ -804,15 +839,45 @@ mod integration_tests {
                 "WDA_EXCLUDEFROMCAPTURE overlay must be invisible to desktop capture!"
             );
         }
+        if let Some(pill_r) = overlay::last_pill_rect() {
+            // Pill sits near bottom of work area (not over top browser tab bar).
+            assert!(
+                pill_r.y > primary.rect.y + primary.rect.height / 2,
+                "Expected bottom-center pill placement, got y={}",
+                pill_r.y
+            );
+            // With passthrough active, check_point over the pill center must pass through to
+            // the window underneath rather than falsely reporting self-exclusion on the helper pill.
+            let pcx = pill_r.x + pill_r.width / 2;
+            let pcy = pill_r.y + pill_r.height / 2;
+            let under_pill = ov.with_passthrough(|| {
+                check_point(pcx, pcy, None, Some(primary.rect), &[], &[])
+            });
+            assert_ne!(
+                under_pill.target_pid,
+                unsafe { ::windows::Win32::System::Threading::GetCurrentProcessId() },
+                "Passthrough check_point must look through the helper's own Stop pill"
+            );
+        }
         ov.hide();
         ov.shutdown();
 
-        // 2. Live UIA snapshot on the foreground window completes quickly and projects into 0..1000.
+        // 2. Live UIA snapshot on a visible window completes quickly, finds real elements, and projects into 0..1000.
+        let (wins, _fg, _geode) = list_windows(&[], &[]);
+        let uia_target = wins.iter().find(|w| !w.minimized && !w.is_geode).map(|w| w.hwnd);
         let uia = UiaEngine::start();
         let snap = uia
-            .snapshot(None, primary.rect, 120, 10)
+            .snapshot(uia_target, primary.rect, 120, 10)
             .expect("uia snapshot");
         assert!(snap.elapsed_ms < 2000, "UIA walk too slow: {}ms", snap.elapsed_ms);
+        if !locked && uia_target.is_some() {
+            assert!(
+                !snap.elements.is_empty(),
+                "Expected UIA snapshot on visible window {:?} to return >0 elements (visited_nodes={})",
+                snap.title,
+                snap.visited_nodes
+            );
+        }
         for el in &snap.elements {
             assert!((0..=1000).contains(&el.norm_center[0]));
             assert!((0..=1000).contains(&el.norm_center[1]));
@@ -821,7 +886,6 @@ mod integration_tests {
         }
 
         // 3. Elevation, allowed-monitor, & Geode self-exclusion point check sanity.
-        let (wins, _fg, _geode) = list_windows(&[], &[]);
         if let Some(first) = wins.first() {
             let cx = first.rect.x + first.rect.width / 2;
             let cy = first.rect.y + first.rect.height / 2;

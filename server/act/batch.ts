@@ -592,7 +592,17 @@ async function executeSingleStep(params: {
           reason: `Window "${target.title}" is on ${target.monitorId}, outside Allowed monitor ${settings.allowedMonitor}.`,
         };
       }
-      await helper.focusWindow({ hwnd: target.hwnd, geodePids, geodeHwnds: store.geodeHwnds }, signal);
+      const focused = await helper.focusWindow(
+        { hwnd: target.hwnd, geodePids, geodeHwnds: store.geodeHwnds },
+        signal,
+      );
+      if (!focused.active) {
+        return {
+          ok: false,
+          errorCode: 'focus_failed',
+          reason: `Could not transfer foreground focus to "${target.title}" (${target.processName}). Another window still holds foreground focus.`,
+        };
+      }
       return { ok: true, summary: `focus_window("${target.title}")` };
     }
 

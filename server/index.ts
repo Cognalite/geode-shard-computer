@@ -193,7 +193,7 @@ export default defineShard({
       description: 'Persistent native Rust Windows helper (Per-Monitor DPI V2, DXGI capture, cached UI Automation, SendInput, and WDA_EXCLUDEFROMCAPTURE Stop indicator).',
       probe: { route: '/ready' },
       instructions:
-        'Open Shards → Computer Use → Settings and click Download / Repair helper (or install Rust Cargo for local dev builds). Requires Windows.',
+        'The Windows helper is bundled with this Shard. If missing or damaged, open Shards → Computer Use → Settings and click Download / Repair helper. Requires Windows.',
     },
   ],
 

@@ -357,6 +357,28 @@ export async function runObserve(params: {
     store.lastEmittedFrameHash = cap.frameHash;
   }
 
+  const fgIsGeode =
+    winList.foregroundHwnd !== 0 &&
+    (winList.geodeHwnds.includes(winList.foregroundHwnd) ||
+      winList.windows.some(w => w.hwnd === winList.foregroundHwnd && w.isGeode));
+
+  const visibleGeodeOnMonitor = winList.windows.filter(
+    w => w.isGeode && !w.minimized && w.monitorId === monitorObj.id,
+  );
+
+  const geodeNotices: string[] = [];
+  if (fgIsGeode) {
+    geodeNotices.push(
+      'Foreground window: Geode (self-excluded — focus a target window before keyboard input; AX below is for the top background window).',
+    );
+  }
+  for (const gw of visibleGeodeOnMonitor) {
+    const [gx1, gy1, gx2, gy2] = normalizeRect(gw.rect, frame.sourceRect);
+    geodeNotices.push(
+      `Geode window visible at @(${gx1},${gy1}..${gx2},${gy2}) (self-excluded — clicks inside this region are refused).`,
+    );
+  }
+
   let diff: AxDiffResult | undefined;
   let axSection: string;
   if (params.isPostAction) {
@@ -369,9 +391,14 @@ export async function runObserve(params: {
       nextWindowProcess: frame.activeWindowProcess,
       nextRefs,
     });
-    axSection = diff.text;
+    axSection = fgIsGeode
+      ? diff.text.replace(/^Active window AX/, 'Top background window AX (Geode is foreground)')
+      : diff.text;
   } else {
-    axSection = formatFullAxList(frame.activeWindowTitle, frame.activeWindowProcess, nextRefs);
+    const fullAx = formatFullAxList(frame.activeWindowTitle, frame.activeWindowProcess, nextRefs);
+    axSection = fgIsGeode
+      ? fullAx.replace(/^Active window AX/, 'Top background window AX (Geode is foreground)')
+      : fullAx;
   }
 
   const elevatedWarning = targetWindow?.elevated
@@ -396,6 +423,7 @@ export async function runObserve(params: {
 
   const textParts = [UNTRUSTED_DESKTOP_NOTICE, headerParts.join(' | ')];
   if (elevatedWarning) textParts.push(elevatedWarning);
+  for (const note of geodeNotices) textParts.push(note);
   textParts.push(axSection);
   if (scope === 'monitor') {
     textParts.push(formatWindowsList(winList.windows, frame.sourceRect, winList.foregroundHwnd, monitorObj.id));

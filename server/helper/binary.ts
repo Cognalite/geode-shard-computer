@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutable, runProgram } from '@geode/shard-sdk/server';
+import bundledHelperAsset from '../../bin/geode-computer-host-win32-x64.exe' with { type: 'file' };
 import type { HelperBinarySource, HelperStatus } from '../../shared/types';
 import { HELPER_RELEASE_MANIFEST, type HelperReleaseManifest } from './manifest';
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_HELPER_BYTES = 48 * 1024 * 1024; // 48 MiB hard bound
+const BUNDLED_HELPER_ASSET_PATH = resolve(dirname(fileURLToPath(import.meta.url)), bundledHelperAsset);
 
 export interface BinaryResolverOptions {
   storagePath: string;
@@ -85,6 +87,7 @@ function isLocalBuildStale(helperDir: string, binaryPath: string): boolean {
 export class HelperBinaryResolver {
   private readonly storagePath: string;
   private readonly shardRoot: string;
+  private readonly hasCustomShardRoot: boolean;
   private readonly manifest: HelperReleaseManifest;
   private readonly env: Record<string, string | undefined>;
   private readonly fetchFn: typeof fetch;
@@ -93,6 +96,7 @@ export class HelperBinaryResolver {
 
   constructor(options: BinaryResolverOptions) {
     this.storagePath = options.storagePath;
+    this.hasCustomShardRoot = options.shardRoot !== undefined;
     this.shardRoot = options.shardRoot ?? defaultShardRoot();
     this.manifest = options.manifest ?? HELPER_RELEASE_MANIFEST;
     this.env = options.env ?? process.env;
@@ -110,6 +114,14 @@ export class HelperBinaryResolver {
 
   get localReleaseBinary(): string {
     return join(this.helperDir, 'target', 'release', 'geode-computer-host.exe');
+  }
+
+  get bundledReleaseBinary(): string {
+    const repoBinary = join(this.shardRoot, 'bin', this.manifest.assetName);
+    if (this.hasCustomShardRoot || existsSync(repoBinary)) {
+      return repoBinary;
+    }
+    return BUNDLED_HELPER_ASSET_PATH;
   }
 
   get cachedReleaseBinary(): string {
@@ -173,34 +185,56 @@ export class HelperBinaryResolver {
     }
 
     // 3. Cached verified release binary
-    if (existsSync(this.cachedReleaseBinary)) {
-      if (SHA256_RE.test(this.manifest.sha256)) {
-        const ok = await verifyFileSha256(this.cachedReleaseBinary, this.manifest.sha256);
-        if (ok) {
-          return {
-            ready: true,
-            state: 'ready',
-            version: this.manifest.version,
-            source: 'prebuilt_verified',
-            sourceLabel: 'Prebuilt (SHA-256 verified)',
-            binaryPath: this.cachedReleaseBinary,
-            sha256Verified: true,
-            canBuildLocally: canBuild,
-            detail: `Verified Windows helper v${this.manifest.version} ready.`,
-          };
-        }
+    const hasPinnedSha = SHA256_RE.test(this.manifest.sha256);
+    let cachedTampered = false;
+    if (existsSync(this.cachedReleaseBinary) && hasPinnedSha) {
+      const ok = await verifyFileSha256(this.cachedReleaseBinary, this.manifest.sha256);
+      if (ok) {
         return {
-          ready: false,
-          state: 'setup_needed',
+          ready: true,
+          state: 'ready',
           version: this.manifest.version,
-          source: 'missing',
-          sourceLabel: 'Integrity mismatch',
+          source: 'prebuilt_verified',
+          sourceLabel: 'Prebuilt (SHA-256 verified)',
           binaryPath: this.cachedReleaseBinary,
-          sha256Verified: false,
+          sha256Verified: true,
           canBuildLocally: canBuild,
-          detail: 'Cached helper binary failed SHA-256 verification. Repair or redownload it.',
+          detail: `Verified Windows helper v${this.manifest.version} ready.`,
         };
       }
+      cachedTampered = true;
+    }
+
+    // 4. Bundled verified release binary shipped inside the Shard repo (`bin/<assetName>`).
+    if (existsSync(this.bundledReleaseBinary) && hasPinnedSha) {
+      const ok = await verifyFileSha256(this.bundledReleaseBinary, this.manifest.sha256);
+      if (ok) {
+        return {
+          ready: true,
+          state: 'ready',
+          version: this.manifest.version,
+          source: 'bundled_verified',
+          sourceLabel: 'Bundled (SHA-256 verified)',
+          binaryPath: this.bundledReleaseBinary,
+          sha256Verified: true,
+          canBuildLocally: canBuild,
+          detail: `Bundled Windows helper v${this.manifest.version} ready.`,
+        };
+      }
+    }
+
+    if (cachedTampered) {
+      return {
+        ready: false,
+        state: 'setup_needed',
+        version: this.manifest.version,
+        source: 'missing',
+        sourceLabel: 'Integrity mismatch',
+        binaryPath: this.cachedReleaseBinary,
+        sha256Verified: false,
+        canBuildLocally: canBuild,
+        detail: 'Cached helper binary failed SHA-256 verification. Repair or redownload it.',
+      };
     }
 
     const canDownload = SHA256_RE.test(this.manifest.sha256) && !!this.manifest.downloadUrl;
@@ -252,22 +286,22 @@ export class HelperBinaryResolver {
       };
     }
 
-    // 2. Local dev checkout build when helper/Cargo.toml + cargo exist.
+    // 2. Explicit local Cargo rebuild, OR existing local dev release build when not repairing.
     if (existsSync(this.localCargoToml)) {
       const hasCargo = !!findExecutable('cargo', { env: this.env });
-      if (hasCargo) {
-        if (options.forceRebuild || isLocalBuildStale(this.helperDir, this.localReleaseBinary)) {
+      if (options.forceRebuild) {
+        await this.buildLocalCargo(options.signal);
+        return {
+          path: this.localReleaseBinary,
+          source: 'local_cargo',
+          sourceLabel: 'Local Cargo build',
+          sha256Verified: false,
+        };
+      }
+      if (!options.forceRepair && existsSync(this.localReleaseBinary)) {
+        if (hasCargo && isLocalBuildStale(this.helperDir, this.localReleaseBinary)) {
           await this.buildLocalCargo(options.signal);
         }
-        if (existsSync(this.localReleaseBinary)) {
-          return {
-            path: this.localReleaseBinary,
-            source: 'local_cargo',
-            sourceLabel: 'Local Cargo build',
-            sha256Verified: false,
-          };
-        }
-      } else if (existsSync(this.localReleaseBinary) && !options.forceRepair) {
         return {
           path: this.localReleaseBinary,
           source: 'local_cargo',
@@ -277,9 +311,11 @@ export class HelperBinaryResolver {
       }
     }
 
-    // 3. Cached verified release binary under storage/bin/
-    const hasPinnedRelease = SHA256_RE.test(this.manifest.sha256) && /^https:\/\//i.test(this.manifest.downloadUrl);
-    if (!options.forceRepair && hasPinnedRelease && existsSync(this.cachedReleaseBinary)) {
+    const hasPinnedSha = SHA256_RE.test(this.manifest.sha256);
+    const hasPinnedRelease = hasPinnedSha && /^https:\/\//i.test(this.manifest.downloadUrl);
+
+    // 3. Cached verified release binary under storage/bin/ (never locks the Shard git folder).
+    if (!options.forceRepair && hasPinnedSha && existsSync(this.cachedReleaseBinary)) {
       if (await verifyFileSha256(this.cachedReleaseBinary, this.manifest.sha256)) {
         return {
           path: this.cachedReleaseBinary,
@@ -288,8 +324,51 @@ export class HelperBinaryResolver {
           sha256Verified: true,
         };
       }
-      // Corrupted or tampered cached file: remove before re-downloading.
+      // Corrupted or tampered cached file: remove before re-staging/re-downloading.
       await rm(this.cachedReleaseBinary, { force: true }).catch(() => {});
+    }
+
+    // 4. Bundled verified binary shipped inside the Shard (`bin/<assetName>`).
+    // Stage into storage/bin/ atomically so spawning the .exe never locks the Shard git checkout on Windows.
+    if (hasPinnedSha && existsSync(this.bundledReleaseBinary)) {
+      if (await verifyFileSha256(this.bundledReleaseBinary, this.manifest.sha256)) {
+        const binDir = dirname(this.cachedReleaseBinary);
+        await mkdir(binDir, { recursive: true });
+        const tempFile = join(
+          binDir,
+          `geode-computer-host-${this.manifest.version}.${crypto.randomUUID()}.tmp`,
+        );
+        try {
+          await copyFile(this.bundledReleaseBinary, tempFile);
+          if (!(await verifyFileSha256(tempFile, this.manifest.sha256))) {
+            throw new Error('Staged bundled helper binary failed SHA-256 verification.');
+          }
+          await rename(tempFile, this.cachedReleaseBinary);
+          return {
+            path: this.cachedReleaseBinary,
+            source: 'bundled_verified',
+            sourceLabel: 'Bundled (SHA-256 verified)',
+            sha256Verified: true,
+          };
+        } catch (err) {
+          await rm(tempFile, { force: true }).catch(() => {});
+          // If staging failed (e.g. target busy), fall back to running the verified bundled path directly.
+          if (existsSync(this.cachedReleaseBinary) && (await verifyFileSha256(this.cachedReleaseBinary, this.manifest.sha256))) {
+            return {
+              path: this.cachedReleaseBinary,
+              source: 'bundled_verified',
+              sourceLabel: 'Bundled (SHA-256 verified)',
+              sha256Verified: true,
+            };
+          }
+          return {
+            path: this.bundledReleaseBinary,
+            source: 'bundled_verified',
+            sourceLabel: 'Bundled (SHA-256 verified)',
+            sha256Verified: true,
+          };
+        }
+      }
     }
 
     if (hasPinnedRelease) {

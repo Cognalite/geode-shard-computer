@@ -12,7 +12,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-    TreeScope_Children, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    TreeScope_Children, TreeScope_Element, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
     UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataItemControlTypeId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
@@ -120,7 +120,7 @@ fn uia_worker_loop(rx: Receiver<UiaRequest>) {
 
 unsafe fn build_cache_request(auto: &IUIAutomation) -> windows::core::Result<IUIAutomationCacheRequest> {
     let req = auto.CreateCacheRequest()?;
-    req.SetTreeScope(TreeScope_Children)?;
+    req.SetTreeScope(TreeScope_Element)?;
     for prop in [
         UIA_ControlTypePropertyId,
         UIA_NamePropertyId,

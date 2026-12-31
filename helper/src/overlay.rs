@@ -11,10 +11,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-    FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -22,13 +23,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowDisplayAffinity, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowDisplayAffinity, GetWindowLongW, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetTimer, SetWindowDisplayAffinity,
+    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW,
+    CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -39,6 +41,7 @@ use crate::protocol::{OverlayState, Rect, StopHotkey};
 const WM_OVERLAY_UPDATE: u32 = WM_APP + 1;
 const WM_OVERLAY_HIDE: u32 = WM_APP + 2;
 const WM_OVERLAY_SHUTDOWN: u32 = WM_APP + 3;
+const WM_OVERLAY_SET_PASSTHROUGH: u32 = WM_APP + 4;
 const PULSE_TIMER_ID: usize = 101;
 
 const PILL_WIDTH: i32 = 388;
@@ -62,6 +65,7 @@ static PILL_HOVER_STOP: AtomicBool = AtomicBool::new(false);
 static PILL_PULSE_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LAST_PILL_AFFINITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LAST_BORDER_AFFINITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_PILL_RECT: Mutex<Option<Rect>> = Mutex::new(None);
 
 #[cfg(test)]
 pub fn verified_display_affinities() -> (u32, u32) {
@@ -69,6 +73,11 @@ pub fn verified_display_affinities() -> (u32, u32) {
         LAST_PILL_AFFINITY.load(Ordering::SeqCst),
         LAST_BORDER_AFFINITY.load(Ordering::SeqCst),
     )
+}
+
+#[cfg(test)]
+pub fn last_pill_rect() -> Option<Rect> {
+    LAST_PILL_RECT.lock().ok().and_then(|g| *g)
 }
 
 struct UiThreadState {
@@ -140,6 +149,38 @@ impl OverlayController {
                 LPARAM(0),
             );
         }
+    }
+
+    /// Synchronously toggle `WS_EX_TRANSPARENT` on the floating Stop pill so synthetic pointer
+    /// hit-tests and `SendInput` clicks pass directly through to the target window underneath.
+    pub fn set_passthrough(&self, passthrough: bool) {
+        if self.control_hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let _ = SendMessageW(
+                HWND(self.control_hwnd as *mut _),
+                WM_OVERLAY_SET_PASSTHROUGH,
+                Some(WPARAM(usize::from(passthrough))),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_passthrough<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        struct Reset<'a>(&'a OverlayController);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set_passthrough(false);
+            }
+        }
+        self.set_passthrough(true);
+        let _guard = Reset(self);
+        f()
     }
 
     pub fn shutdown(&mut self) {
@@ -287,6 +328,34 @@ unsafe extern "system" fn control_wnd_proc(
         WM_OVERLAY_SHUTDOWN => {
             apply_overlay_hide();
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_OVERLAY_SET_PASSTHROUGH => {
+            let enable = wparam.0 != 0;
+            UI_STATE.with(|cell| {
+                if let Some(st) = cell.borrow().as_ref() {
+                    if !st.pill_hwnd.0.is_null() {
+                        let ex = GetWindowLongW(st.pill_hwnd, GWL_EXSTYLE) as u32;
+                        let next = if enable {
+                            ex | WS_EX_TRANSPARENT.0
+                        } else {
+                            ex & !WS_EX_TRANSPARENT.0
+                        };
+                        if next != ex {
+                            let _ = SetWindowLongW(st.pill_hwnd, GWL_EXSTYLE, next as i32);
+                            let _ = SetWindowPos(
+                                st.pill_hwnd,
+                                None,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == PULSE_TIMER_ID => {
@@ -460,9 +529,35 @@ unsafe fn apply_overlay_show(config: OverlayConfig) {
             );
         }
 
-        // Position floating pill centered near top edge of the primary controlled monitor.
+        // Position floating pill centered near the bottom of the primary controlled monitor's
+        // work area (just above the taskbar, well away from browser tabs and window title bars).
+        let center_pt = POINT {
+            x: config.primary_rect.x + config.primary_rect.width / 2,
+            y: config.primary_rect.y + config.primary_rect.height / 2,
+        };
+        let mut work_bottom = config.primary_rect.y + config.primary_rect.height - 56;
+        let hmon = MonitorFromPoint(center_pt, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                work_bottom = mi.rcWork.bottom;
+            }
+        }
         let pill_x = config.primary_rect.x + (config.primary_rect.width - PILL_WIDTH) / 2;
-        let pill_y = config.primary_rect.y + 12;
+        let min_y = config.primary_rect.y + 12;
+        let max_y = (config.primary_rect.y + config.primary_rect.height - PILL_HEIGHT - 12).max(min_y);
+        let pill_y = (work_bottom - PILL_HEIGHT - 12).clamp(min_y, max_y);
+        if let Ok(mut guard) = LAST_PILL_RECT.lock() {
+            *guard = Some(Rect {
+                x: pill_x,
+                y: pill_y,
+                width: PILL_WIDTH,
+                height: PILL_HEIGHT,
+            });
+        }
         let _ = SetWindowDisplayAffinity(st.pill_hwnd, WDA_EXCLUDEFROMCAPTURE);
         let mut pill_aff = 0u32;
         if GetWindowDisplayAffinity(st.pill_hwnd, &mut pill_aff).is_ok() {

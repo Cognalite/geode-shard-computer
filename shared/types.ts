@@ -74,10 +74,15 @@ export type ComputerSettings = {
 export const DEFAULT_COMPUTER_SETTINGS: ComputerSettings = {
   stopHotkey: 'double_esc',
   allowedMonitor: 'all',
-  autoMinimizeGeode: false,
+  autoMinimizeGeode: true,
 };
 
-export type HelperBinarySource = 'env' | 'local_cargo' | 'prebuilt_verified' | 'missing';
+export type HelperBinarySource =
+  | 'env'
+  | 'local_cargo'
+  | 'bundled_verified'
+  | 'prebuilt_verified'
+  | 'missing';
 
 export type HelperStatus = {
   ready: boolean;

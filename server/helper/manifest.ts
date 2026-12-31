@@ -13,5 +13,5 @@ export const HELPER_RELEASE_MANIFEST: HelperReleaseManifest = {
   assetName: 'geode-computer-host-win32-x64.exe',
   downloadUrl:
     'https://github.com/Cognalite/geode-shard-computer/releases/download/v1.0.0/geode-computer-host-win32-x64.exe',
-  sha256: '455025cb8b4b1deec51f204d3b603b582af13c3b4ae24ea596be49837d7a9f9f',
+  sha256: '10b01ec64bc4af07dad609ff03212814106e0114c1cf53e35bb9006358978b71',
 };

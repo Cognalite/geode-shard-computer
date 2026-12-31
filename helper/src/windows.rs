@@ -28,7 +28,7 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -38,10 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPos,
-    ShowWindow, WindowFromPoint, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOZORDER,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    ShowWindow, SwitchToThisWindow, WindowFromPoint, ASFW_ANY, GA_ROOT, GWL_EXSTYLE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 const DESKTOP_SWITCHDESKTOP_ACCESS: u32 = 0x0100;
@@ -275,9 +275,10 @@ pub fn discover_geode_pids(extra_pids: &[u32]) -> HashSet<u32> {
     let (parents, names) = build_process_tree();
     let mut geode_pids = HashSet::new();
     let self_pid = unsafe { GetCurrentProcessId() };
-    geode_pids.insert(self_pid);
+    // Do NOT insert self_pid: the helper's own WDA_EXCLUDEFROMCAPTURE Stop pill and border
+    // overlays are not Geode's app window and must never trigger false geode_self_exclusion.
     for &p in extra_pids {
-        if p != 0 {
+        if p != 0 && p != self_pid {
             geode_pids.insert(p);
         }
     }
@@ -754,13 +755,25 @@ pub fn focus_window(
         ));
     }
 
+    let is_foreground_root = |target: HWND| -> bool {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0.is_null() {
+            return false;
+        }
+        let fg_root = unsafe { GetAncestor(fg, GA_ROOT) };
+        fg == target || fg_root == target
+    };
+
     unsafe {
+        // Avoid calling ShowWindow(SW_SHOW) on an already-visible, non-minimized window
+        // (e.g. a maximized Chromium window), which is unnecessary and can disturb window state.
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else {
+        } else if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
         let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let cur_tid = GetCurrentThreadId();
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.0.is_null() {
             GetWindowThreadProcessId(fg, None)
@@ -768,12 +781,33 @@ pub fn focus_window(
             0
         };
         let target_tid = GetWindowThreadProcessId(hwnd, None);
-        let attached = fg_tid != 0 && fg_tid != target_tid && AttachThreadInput(fg_tid, target_tid, true).as_bool();
+        // Attach the helper's OWN calling thread to the current foreground thread (and target
+        // thread when distinct) so SetForegroundWindow succeeds across Windows' foreground lock.
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
-        if attached {
-            let _ = AttachThreadInput(fg_tid, target_tid, false);
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
         }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        if !is_foreground_root(hwnd) {
+            SwitchToThisWindow(hwnd, true);
+        }
+    }
+
+    // Give Windows a brief window to finish activating the target before checking `active`.
+    for _ in 0..10 {
+        if is_foreground_root(hwnd) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
     }
 
     let monitors = list_monitors();
@@ -789,7 +823,7 @@ pub fn focus_window(
         class_name: window_class(hwnd),
         rect: window_rect(hwnd),
         monitor_id: mon_id,
-        active: unsafe { GetForegroundWindow() }.0 as isize == hwnd_raw,
+        active: is_foreground_root(hwnd),
         minimized: unsafe { IsIconic(hwnd).as_bool() },
         maximized: unsafe { IsZoomed(hwnd).as_bool() },
         elevated: false,

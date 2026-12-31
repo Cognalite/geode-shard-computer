@@ -146,16 +146,16 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
     expect(initialSettings).toEqual({
       stopHotkey: 'double_esc',
       allowedMonitor: 'all',
-      autoMinimizeGeode: false,
+      autoMinimizeGeode: true,
     });
 
     const updated = await routeJsonCall<{
       settings: { stopHotkey: string; allowedMonitor: string; autoMinimizeGeode: boolean };
-    }>(fixture, 'computer', '/settings/settings', { stopHotkey: 'ctrl_alt_s', autoMinimizeGeode: true }, 'PUT');
+    }>(fixture, 'computer', '/settings/settings', { stopHotkey: 'ctrl_alt_s', autoMinimizeGeode: false }, 'PUT');
     expect(updated.settings).toEqual({
       stopHotkey: 'ctrl_alt_s',
       allowedMonitor: 'all',
-      autoMinimizeGeode: true,
+      autoMinimizeGeode: false,
     });
 
     const badRes = await fixture.route('computer', '/settings/settings', {
@@ -170,7 +170,7 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
       fixture,
       'computer',
       '/settings/settings',
-      { stopHotkey: 'double_esc', allowedMonitor: 'all', autoMinimizeGeode: false },
+      { stopHotkey: 'double_esc', allowedMonitor: 'all', autoMinimizeGeode: true },
       'PUT',
     );
 

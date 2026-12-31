@@ -108,7 +108,8 @@ test('Computer Use Shard UI: zero extra Geode chrome, Settings auto-save across 
 
     expect(await page.locator('#cu-stop-hotkey').inputValue()).toBe('ctrl_alt_s');
     expect(await page.locator('#cu-allowed-monitor').inputValue()).toBe('display-1');
-    expect(await page.getByRole('switch', { name: 'Auto-minimize Geode' }).getAttribute('aria-checked')).toBe('true');
+    // Default is now true, so clicking the switch toggles it to false and persists across reload.
+    expect(await page.getByRole('switch', { name: 'Auto-minimize Geode' }).getAttribute('aria-checked')).toBe('false');
 
     // 5. Verify responsive layout across desktop (1440x900), tablet (768x900), mobile (390x844), Light & Dark themes, and 12px/24px font sizes!
     const currentSettings = (
