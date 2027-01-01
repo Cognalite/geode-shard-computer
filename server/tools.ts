@@ -100,8 +100,7 @@ export function createComputerTools(getRuntime: () => ComputerToolRuntime): Reco
     computer_observe: {
       description:
         'Observe the Windows desktop: captures a full-monitor screenshot (<=1280px JPEG, transientImages) paired with compact active-window UI Automation refs projected into the exact same 0..1000 normalized coordinate space, plus visible windows. Supports scope="monitor" (default), "window", "windows" (text-only), or "crop" (high-res zoom of [x1,y1,x2,y2]).',
-      keywords: ['computer', 'desktop', 'windows', 'screen', 'screenshot', 'gui', 'app', 'application', 'window', 'monitor', 'uia', 'observe'],
-      promptSnippet: 'Observe the Windows desktop (screenshot + active-window UIA refs in unified 0..1000 coordinates).',
+      promptSnippet: 'Observe the Windows desktop GUI screen (monitor/app window screenshot + active-window UIA refs in unified 0..1000 coordinates).',
       promptGuidelines: [
         'Use computer_observe({ scope: "monitor" }) first to get the unified 0..1000 coordinate frame and active-window UIA refs (e1, e2, …).',
         'Use scope="crop" with crop=[x1,y1,x2,y2] for tiny toolbars or small text, and annotate=true only when unlabeled icon bars are ambiguous.',
@@ -176,8 +175,7 @@ export function createComputerTools(getRuntime: () => ComputerToolRuntime): Reco
     computer_act: {
       description:
         'Execute a single Windows desktop action or a guarded batch of up to 16 steps (click, dblclick, right_click, middle_click, move, drag, scroll, type, key, focus_window, window_op, open_app, wait, assert). Targets either semantic UIA ref ("e4") or normalized [x, y] (0..1000). Enforces Geode self-exclusion, occlusion/elevation checks, allowed monitor bounds, and user Stop; settles adaptively and returns the post-action AX diff + updated transient screenshot (omitted when visually unchanged).',
-      keywords: ['computer', 'desktop', 'windows', 'screen', 'gui', 'app', 'application', 'window', 'mouse', 'keyboard', 'click', 'type', 'hotkey', 'shortcut', 'drag', 'scroll', 'automate'],
-      promptSnippet: 'Execute single or guarded multi-step Windows desktop actions with adaptive settle, AX diff, and transient screenshot.',
+      promptSnippet: 'Control Windows desktop GUI apps with mouse click/drag/scroll, keyboard typing/hotkeys, and guarded multi-step batches.',
       promptGuidelines: [
         'Prefer semantic UIA refs (e.g. ref: "e4") over raw [x, y] when available, and batch predictable sequences (e.g. click + type + key) using steps[] instead of one tool turn per keystroke.',
         'If computer_act returns errorCode="stopped_by_user", immediately stop calling desktop tools, summarize where you stopped, and ask the user how to proceed.',
