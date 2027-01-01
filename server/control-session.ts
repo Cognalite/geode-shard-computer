@@ -260,7 +260,7 @@ export class ControlSessionManager {
 
   /** Called by `run.started` and `message.received` hooks to clear any prior soft-stop latch for the next user turn. */
   onTurnReset(chatId?: string): void {
-    if (chatId && this.ownerChatId && this.ownerChatId !== chatId && this.active) {
+    if (chatId && this.ownerChatId && this.ownerChatId !== chatId) {
       return;
     }
     if (this.stoppedByUser) {

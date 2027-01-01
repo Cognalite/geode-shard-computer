@@ -733,4 +733,36 @@ describe('SHA-256 helper binary verification', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  test('ControlSessionManager scopes external session hooks by shard:<id>:<sessionId> so sibling threads cannot clear stop latches or dismiss active overlays', async () => {
+    const helper = new MockHelperClient();
+    const control = new ControlSessionManager({ helper, idleFallbackMs: 60_000, gatewayLatchResetMs: 60_000 });
+    try {
+      const begun = await control.beginActing({
+        chatId: 'shard:code:thread-a',
+        settings: DEFAULT_COMPUTER_SETTINGS,
+        monitors: helper.monitors,
+      });
+      expect(begun.ok).toBe(true);
+      await control.finishActing(DEFAULT_COMPUTER_SETTINGS);
+      expect(control.getState().active).toBe(true);
+
+      // Unrelated thread finishing does NOT dismiss thread-a's active overlay.
+      await control.onRunFinished('shard:code:thread-b');
+      expect(control.getState().active).toBe(true);
+
+      // User stops thread-a; unrelated thread-b starting a turn does NOT clear thread-a's stop latch.
+      helper.triggerUserStop('hotkey');
+      expect(control.getState().stoppedByUser).toBe(true);
+      control.onTurnReset('shard:code:thread-b');
+      expect(control.getState().stoppedByUser).toBe(true);
+
+      // thread-a's own turn completion immediately clears the latch & resets owner.
+      await control.onRunFinished('shard:code:thread-a');
+      expect(control.getState().stoppedByUser).toBe(false);
+      expect(control.getState().active).toBe(false);
+    } finally {
+      await control.shutdown();
+    }
+  });
 });

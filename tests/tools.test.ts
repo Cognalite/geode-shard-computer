@@ -45,7 +45,17 @@ export default defineShard({
       return new Response(JSON.stringify(res), { headers: { 'content-type': 'application/json' } });
     }
     if (url.pathname === '/gateway-discover') {
-      const res = await context.services.call('tools', 'discover', { action: 'search', query: 'computer', includeConnectors: true }, signal);
+      const q = url.searchParams.get('query') ?? 'computer';
+      const action = url.searchParams.get('action') ?? 'search';
+      const args = action === 'load'
+        ? { action: 'load', names: (url.searchParams.get('names') ?? '').split(',').filter(Boolean), includeConnectors: true }
+        : { action: 'search', query: q, includeConnectors: true };
+      const res = await context.services.call('tools', 'discover', args, signal);
+      return new Response(JSON.stringify(res), { headers: { 'content-type': 'application/json' } });
+    }
+    if (url.pathname === '/gateway-sessions-emit') {
+      const body = routeJson(input) as Record<string, unknown>;
+      const res = await context.services.call('sessions', 'emit', body, signal);
       return new Response(JSON.stringify(res), { headers: { 'content-type': 'application/json' } });
     }
     if (url.pathname === '/gateway-describe') {
@@ -209,19 +219,31 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
     expect(roleObs.text).toContain('Monitors (');
   });
 
-  test('both computer_observe and computer_act are automatically discoverable & callable via Code Mode SDK 3.7 host tools gateway', async () => {
+  test('both computer_observe and computer_act are automatically discoverable & callable via SDK 3.8 host tools gateway with shardGuidance, structuredErrors, and sessions/emit', async () => {
     // Discover through host tools gateway (exact path used by Code Mode CLIs).
     const discovered = await routeJsonCall<{
-      tools?: Array<{ name: string; readOnly?: boolean }>;
+      tools?: Array<{ name: string; readOnly?: boolean; isShard?: boolean }>;
+      shardGuidance?: Record<string, string>;
     }>(fixture, 'peer', '/gateway-discover');
     const names = (discovered.tools ?? []).map(t => t.name);
     expect(names).toContain(T.observe);
     expect(names).toContain(T.act);
+    expect(discovered.shardGuidance?.['shard:computer']).toContain('computer_observe');
     // Strictly 2 computer tools exposed!
     expect(names.filter(n => n.startsWith('shard_computer__'))).toHaveLength(2);
 
+    // Natural-language keyword discovery ('gui', 'desktop') + load promptGuidelines.
+    const guiDisc = await routeJsonCall<{ tools?: Array<{ name: string }> }>(fixture, 'peer', '/gateway-discover?query=gui');
+    expect((guiDisc.tools ?? []).map(t => t.name)).toContain(T.observe);
+    const loaded = await routeJsonCall<{
+      tools?: Array<{ name: string; promptGuidelines?: string[] }>;
+      shardGuidance?: Record<string, string>;
+    }>(fixture, 'peer', `/gateway-discover?action=load&names=${encodeURIComponent(T.act)}`);
+    expect(loaded.tools?.[0]?.promptGuidelines?.length).toBeGreaterThan(0);
+    expect(loaded.shardGuidance?.['shard:computer']).toContain('computer_act');
+
     // Describe both tools: verify readOnly metadata matches D6.
-    const obsDesc = await routeJsonCall<{ found: boolean; readOnly?: boolean; status: string }>(
+    const obsDesc = await routeJsonCall<{ found: boolean; readOnly?: boolean; status: string; isShard?: boolean }>(
       fixture,
       'peer',
       '/gateway-describe',
@@ -229,6 +251,7 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
     );
     expect(obsDesc.found).toBe(true);
     expect(obsDesc.readOnly).toBe(true);
+    expect(obsDesc.isShard).toBe(true);
 
     const actDesc = await routeJsonCall<{ found: boolean; readOnly?: boolean; status: string }>(
       fixture,
@@ -239,19 +262,20 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
     expect(actDesc.found).toBe(true);
     expect(actDesc.readOnly).toBe(false);
 
-    // Call computer_observe through host tools gateway (synthetic caller chatId = 'shard:peer').
+    // Call computer_observe through host tools gateway (synthetic caller chatId = 'shard:peer:s1').
     const gwCall = await routeJsonCall<{
       name: string;
       text: string;
       images?: Array<{ mime: string; data: string }>;
     }>(fixture, 'peer', '/gateway-call', {
       name: T.observe,
+      sessionId: 's1',
       arguments: { scope: 'windows' },
     });
     expect(gwCall.name).toBe(T.observe);
     expect(gwCall.text).toContain('Monitors (');
 
-    // Role stop + soft-stop latch refuses subsequent computer_act cleanly.
+    // Role stop + soft-stop latch refuses subsequent computer_act cleanly and preserves structured errorCode!
     const stoppedState = await routeJsonCall<{ stoppedByUser: boolean }>(
       fixture,
       'peer',
@@ -260,13 +284,33 @@ describe('Computer Use Shard server, tools, routes, role & Code Mode gateway int
     );
     expect(stoppedState.stoppedByUser).toBe(true);
 
-    const blockedAct = await routeJsonCall<{ text: string }>(
+    const blockedAct = await routeJsonCall<{ error?: boolean; errorCode?: string; text: string }>(
       fixture,
       'peer',
       '/gateway-call',
-      { name: T.act, arguments: { op: 'wait', ms: 10 } },
-    ).catch(e => ({ text: String(e) }));
+      { name: T.act, sessionId: 's1', structuredErrors: true, arguments: { op: 'wait', ms: 10 } },
+    );
+    expect(blockedAct.error).toBe(true);
+    expect(blockedAct.errorCode).toBe('stopped_by_user');
     expect(blockedAct.text).toContain('stopped by the user');
+
+    // External session turn.completed via sessions/emit immediately clears the soft-stop latch without waiting for cooldown!
+    const emitted = await routeJsonCall<{ dispatched: number; chatId: string }>(
+      fixture,
+      'peer',
+      '/gateway-sessions-emit',
+      { event: 'turn.completed', sessionId: 's1', text: 'Done' },
+    );
+    expect(emitted.dispatched).toBeGreaterThanOrEqual(1);
+    expect(emitted.chatId).toBe('shard:peer:s1');
+
+    const statusAfterEmit = await routeJsonCall<{ control: { stoppedByUser: boolean; active: boolean } }>(
+      fixture,
+      'computer',
+      '/status?probe=0',
+    );
+    expect(statusAfterEmit.control.stoppedByUser).toBe(false);
+    expect(statusAfterEmit.control.active).toBe(false);
   });
 });
 
